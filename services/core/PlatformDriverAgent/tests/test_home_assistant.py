@@ -429,12 +429,7 @@ SIREN_ENTITY_ID = "siren.test_siren"
 
 
 def test_siren_handler_set_state_calls_api():
-    """
-    Unit-test SirenHandler.set_state using an API stub.
-    We only care about:
-      - entity_point == "state"
-      - value in {0, 1} mapping to turn_on / turn_off
-    """
+
     from platform_driver.interfaces.device_handlers.siren_handler import SirenHandler
 
     class APIStub:
@@ -461,9 +456,7 @@ def test_siren_handler_set_state_calls_api():
 
 
 def test_siren_handler_get_state():
-    """
-    Unit-test SirenHandler.get_state using API stub.
-    """
+ 
     from platform_driver.interfaces.device_handlers.siren_handler import SirenHandler
 
     class APIStub:
