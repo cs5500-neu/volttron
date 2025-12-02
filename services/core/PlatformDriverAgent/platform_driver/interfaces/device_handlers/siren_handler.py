@@ -7,7 +7,7 @@ _log = logging.getLogger(__name__)
 
 class SirenHandler(BaseDeviceHandler):
     """
-    Siren Handler
+    Siren Handler 1 
 
         value in {0, 1}  (0 = off, 1 = on)
     """
