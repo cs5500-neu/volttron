@@ -1,0 +1,131 @@
+# 1. upload the configuration file into VOLTTRON’s configuration store for the platform.driver agent
+
+vctl config store platform.driver homeassistant_switch.json \
+  services/core/PlatformDriverAgent/tests/data/homeassistant_switch.json
+vctl config store platform.driver homeassistant_fan.json \
+  services/core/PlatformDriverAgent/tests/data/homeassistant_fan.json
+vctl config store platform.driver homeassistant_cover.json \
+  services/core/PlatformDriverAgent/tests/data/homeassistant_cover.json
+vctl config store platform.driver homeassistant_lock.json \
+  services/core/PlatformDriverAgent/tests/data/homeassistant_lock.json
+
+
+# 2. upload the device configurations into the Platform Driver’s config store:
+
+vctl config store platform.driver devices/home_assistant_switch HomeAssistant_Driver/home_assistant_switch.config
+vctl config store platform.driver devices/home_assistant_fan HomeAssistant_Driver/home_assistant_fan.config
+vctl config store platform.driver devices/home_assistant_cover HomeAssistant_Driver/home_assistant_cover.config
+vctl config store platform.driver devices/home_assistant_lock HomeAssistant_Driver/home_assistant_lock.config
+
+# 3. Make sure the entities are registered successfully
+vctl config list platform.driver
+
+# 4. Restart the platform driver to load the entities
+vctl status
+vctl restart <platform-driver-uuid>
+
+# 5. Testing cover: entity id: cover.living_room_window
+
+## 5.1 turn on cover
+python - <<'PY'
+from volttron.platform.vip.agent.utils import build_agent
+agent = build_agent()
+agent.vip.rpc.call(
+    "platform.driver",
+    "set_point",
+    "home_assistant_cover",
+    "cover_state",
+    1
+).get(timeout=20)
+PY
+
+## 5.2 close cover
+python - <<'PY'
+from volttron.platform.vip.agent.utils import build_agent
+agent = build_agent()
+agent.vip.rpc.call(
+    "platform.driver",
+    "set_point",
+    "home_assistant_cover",
+    "cover_state",
+    0
+).get(timeout=20)
+PY
+
+## 5.3 stop cover
+python - <<'PY'
+from volttron.platform.vip.agent.utils import build_agent
+agent = build_agent()
+agent.vip.rpc.call(
+    "platform.driver",
+    "set_point",
+    "home_assistant_cover",
+    "cover_state",
+    2
+).get(timeout=20)
+PY
+
+# 6. Testing fan: entity id: fan.ceiling fan
+
+
+##  6.1 open the fan
+python - <<'PY'
+from volttron.platform.vip.agent.utils import build_agent
+agent = build_agent()
+agent.vip.rpc.call("platform.driver", "set_point",
+                   "home_assistant_fan", "fan_state", 1).get(timeout=20)
+PY
+
+## 6.2 set the fan’s speed to 80%
+python - <<'PY'
+from volttron.platform.vip.agent.utils import build_agent
+agent = build_agent()
+agent.vip.rpc.call("platform.driver", "set_point",
+                   "home_assistant_fan", "fan_percentage", 80).get(timeout=20)
+PY
+
+
+## 6.3 close the fan
+python - <<'PY'
+from volttron.platform.vip.agent.utils import build_agent
+agent = build_agent()
+agent.vip.rpc.call("platform.driver", "set_point",
+                   "home_assistant_fan", "fan_state", 0).get(timeout=20)
+PY
+
+
+# 7. Test lock entity id: lock.front_door
+
+## 7.1 lock the door
+python - <<'PY'
+from volttron.platform.vip.agent.utils import build_agent
+agent = build_agent()
+agent.vip.rpc.call("platform.driver", "set_point",
+                   "home_assistant_lock", "lock_state", 1).get(timeout=20)
+PY
+
+## 7.2 unlock the door
+python - <<'PY'
+from volttron.platform.vip.agent.utils import build_agent
+agent = build_agent()
+agent.vip.rpc.call("platform.driver", "set_point",
+                   "home_assistant_lock", "lock_state", 0).get(timeout=20)
+PY
+
+#8. Test switch entity id: switch.decorative_lights
+
+## 8.1 turn on the switch
+python - <<'PY'
+from volttron.platform.vip.agent.utils import build_agent
+agent = build_agent()
+agent.vip.rpc.call("platform.driver", "set_point",
+                   "home_assistant_switch", "switch_state", 1).get(timeout=20)
+PY
+
+## 8.2 turn off the switch
+python - <<'PY'
+from volttron.platform.vip.agent.utils import build_agent
+agent = build_agent()
+agent.vip.rpc.call("platform.driver", "set_point",
+                   "home_assistant_switch", "switch_state", 0).get(timeout=20)
+PY

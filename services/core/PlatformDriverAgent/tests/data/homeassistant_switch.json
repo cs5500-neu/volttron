@@ -1,0 +1,9 @@
+[{
+  "Entity ID": "switch.decorative_lights",
+  "Entity Point": "state",
+  "Volttron Point Name": "switch_state",
+  "Units": "On / Off",
+  "Writable": true,
+  "Starting Value": 0,
+  "Type": "int"
+}]

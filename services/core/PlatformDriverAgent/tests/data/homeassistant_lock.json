@@ -1,0 +1,11 @@
+[
+  {
+    "Entity ID": "lock.front_door",
+    "Entity Point": "state",
+    "Volttron Point Name": "lock_state",
+    "Units": "0:unlocked,1:locked",
+    "Writable": true,
+    "Starting Value": 0,
+    "Type": "int"
+  }
+]
