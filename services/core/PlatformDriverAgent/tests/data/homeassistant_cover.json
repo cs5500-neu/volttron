@@ -1,0 +1,11 @@
+[
+  {
+    "Entity ID": "cover.living_room_window",
+    "Entity Point": "state",
+    "Volttron Point Name": "cover_state",
+    "Units": "0:close,1:open,2:stop",
+    "Writable": true,
+    "Starting Value": 0,
+    "Type": "int"
+  }
+]

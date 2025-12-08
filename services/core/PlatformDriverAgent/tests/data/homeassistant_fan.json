@@ -1,0 +1,20 @@
+[
+  {
+    "Entity ID": "fan.ceiling_fan",
+    "Entity Point": "state",
+    "Volttron Point Name": "fan_state",
+    "Units": "On / Off",
+    "Writable": true,
+    "Starting Value": 0,
+    "Type": "int"
+  },
+  {
+    "Entity ID": "fan.ceiling_fan",
+    "Entity Point": "percentage",
+    "Volttron Point Name": "fan_percentage",
+    "Units": "0-100",
+    "Writable": true,
+    "Starting Value": 0,
+    "Type": "int"
+  }
+]

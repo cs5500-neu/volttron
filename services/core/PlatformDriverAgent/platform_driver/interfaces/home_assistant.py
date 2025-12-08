@@ -114,76 +114,157 @@ class Interface(BasicRevert, BaseInterface):
         if register.read_only:
             raise IOError(
                 "Trying to write to a point configured read only: " + point_name)
-        register.value = register.reg_type(value)  # setting the value
+        
+        # Cast to target type early to reuse in handlers below.
+        register.value = register.reg_type(value)
+        entity_id = register.entity_id
+        domain = entity_id.split('.')[0]
         entity_point = register.entity_point
-        # Changing lights values in home assistant based off of register value.
-        if "light." in register.entity_id:
-            if entity_point == "state":
-                if isinstance(register.value, int) and register.value in [0, 1]:
-                    if register.value == 1:
-                        self.turn_on_lights(register.entity_id)
-                    elif register.value == 0:
-                        self.turn_off_lights(register.entity_id)
-                else:
-                    error_msg = f"State value for {register.entity_id} should be an integer value of 1 or 0"
-                    _log.info(error_msg)
-                    raise ValueError(error_msg)
 
-            elif entity_point == "brightness":
-                if isinstance(register.value, int) and 0 <= register.value <= 255:  # Make sure its int and within range
-                    self.change_brightness(register.entity_id, register.value)
-                else:
-                    error_msg = "Brightness value should be an integer between 0 and 255"
-                    _log.error(error_msg)
-                    raise ValueError(error_msg)
+        try:
+            if domain == "light":
+                self._handle_light(entity_id, entity_point, register.value)
+            elif domain == "input_boolean":
+                self._handle_input_boolean(entity_id, entity_point, register.value)
+            elif domain == "climate":
+                self._handle_climate(entity_id, entity_point, register.value)
+            elif domain == "switch":
+                self._handle_switch(entity_id, entity_point, register.value)
+            elif domain == "lock":
+                self._handle_lock(entity_id, entity_point, register.value)
+            elif domain == "fan":
+                self._handle_fan(entity_id, entity_point, register.value)
+            elif domain == "cover":
+                self._handle_cover(entity_id, entity_point, register.value)
             else:
-                error_msg = f"Unexpected point_name {point_name} for register {register.entity_id}"
+                error_msg = f"Unsupported domain: {domain} for entity_id: {entity_id}"
                 _log.error(error_msg)
                 raise ValueError(error_msg)
+        except ValueError as e:
+            _log.error(e)
+            raise
 
-        elif "input_boolean." in register.entity_id:
-            if entity_point == "state":
-                if isinstance(register.value, int) and register.value in [0, 1]:
-                    if register.value == 1:
-                        self.set_input_boolean(register.entity_id, "on")
-                    elif register.value == 0:
-                        self.set_input_boolean(register.entity_id, "off")
-                else:
-                    error_msg = f"State value for {register.entity_id} should be an integer value of 1 or 0"
-                    _log.info(error_msg)
-                    raise ValueError(error_msg)
-            else:
-                _log.info(f"Currently, input_booleans only support state")
-
-        # Changing thermostat values.
-        elif "climate." in register.entity_id:
-            if entity_point == "state":
-                if isinstance(register.value, int) and register.value in [0, 2, 3, 4]:
-                    if register.value == 0:
-                        self.change_thermostat_mode(entity_id=register.entity_id, mode="off")
-                    elif register.value == 2:
-                        self.change_thermostat_mode(entity_id=register.entity_id, mode="heat")
-                    elif register.value == 3:
-                        self.change_thermostat_mode(entity_id=register.entity_id, mode="cool")
-                    elif register.value == 4:
-                        self.change_thermostat_mode(entity_id=register.entity_id, mode="auto")
-                else:
-                    error_msg = f"Climate state should be an integer value of 0, 2, 3, or 4"
-                    _log.error(error_msg)
-                    raise ValueError(error_msg)
-            elif entity_point == "temperature":
-                self.set_thermostat_temperature(entity_id=register.entity_id, temperature=register.value)
-
-            else:
-                error_msg = f"Currently set_point is supported only for thermostats state and temperature {register.entity_id}"
-                _log.error(error_msg)
-                raise ValueError(error_msg)
-        else:
-            error_msg = f"Unsupported entity_id: {register.entity_id}. " \
-                        f"Currently set_point is supported only for thermostats and lights"
-            _log.error(error_msg)
-            raise ValueError(error_msg)
         return register.value
+
+    def _call_service(self, domain, service, entity_id, data=None):
+        # Thin wrapper to build HA service URL/payload and delegate HTTP POST.
+        url = f"http://{self.ip_address}:{self.port}/api/services/{domain}/{service}"
+        headers = {
+            "Authorization": f"Bearer {self.access_token}",
+            "Content-Type": "application/json",
+        }
+        payload = {"entity_id": entity_id}
+        if data:
+            payload.update(data)
+        
+        _post_method(url, headers, payload, f"call service {domain}.{service} on {entity_id}")
+
+    def _handle_light(self, entity_id, entity_point, value):
+        # Supports on/off (0/1) and brightness 0-255.
+        if entity_point == "state":
+            if value == 1:
+                self._call_service("light", "turn_on", entity_id)
+            elif value == 0:
+                self._call_service("light", "turn_off", entity_id)
+            else:
+                raise ValueError(f"Light state must be 0 (off) or 1 (on), got {value}")
+        elif entity_point == "brightness":
+            if 0 <= value <= 255:
+                self._call_service("light", "turn_on", entity_id, {"brightness": value})
+            else:
+                raise ValueError(f"Brightness must be between 0 and 255, got {value}")
+        else:
+            raise ValueError(f"Unexpected point {entity_point} for light")
+
+    def _handle_input_boolean(self, entity_id, entity_point, value):
+        # Simple on/off helper toggle; only state is writable.
+        if entity_point == "state":
+            if value == 1:
+                self._call_service("input_boolean", "turn_on", entity_id)
+            elif value == 0:
+                self._call_service("input_boolean", "turn_off", entity_id)
+            else:
+                raise ValueError(f"Input boolean state must be 0 (off) or 1 (on), got {value}")
+        else:
+            raise ValueError("Input boolean only supports state")
+
+    def _handle_climate(self, entity_id, entity_point, value):
+        # Map numeric mode codes to HA hvac_mode strings; temperature honors registry units.
+        if entity_point == "state":
+            modes = {0: "off", 2: "heat", 3: "cool", 4: "auto"}
+            if value in modes:
+                self._call_service("climate", "set_hvac_mode", entity_id, {"hvac_mode": modes[value]})
+            else:
+                raise ValueError(f"Climate state must be one of {list(modes.keys())}, got {value}")
+        elif entity_point == "temperature":
+            # Respect registry units: store F, convert to C if needed.
+            temp = value
+            if self.units == "C":
+                temp = round((value - 32) * 5/9, 1)
+            self._call_service("climate", "set_temperature", entity_id, {"temperature": temp})
+        else:
+            raise ValueError(f"Unexpected point {entity_point} for climate")
+
+    def _handle_switch(self, entity_id, entity_point, value):
+        # Binary switch: 0 off, 1 on.
+        if entity_point == "state":
+            if value == 1:
+                self._call_service("switch", "turn_on", entity_id)
+            elif value == 0:
+                self._call_service("switch", "turn_off", entity_id)
+            else:
+                raise ValueError(f"Switch state must be 0 (off) or 1 (on), got {value}")
+        else:
+            raise ValueError(f"Unexpected point {entity_point} for switch")
+
+    def _handle_lock(self, entity_id, entity_point, value):
+        # Lock state: 1=locked, 0=unlocked.
+        if entity_point == "state":
+            if value == 1: # Locked
+                self._call_service("lock", "lock", entity_id)
+            elif value == 0: # Unlocked
+                self._call_service("lock", "unlock", entity_id)
+            else:
+                raise ValueError(f"Lock state must be 0 (unlocked) or 1 (locked), got {value}")
+        else:
+            raise ValueError(f"Unexpected point {entity_point} for lock")
+
+    def _handle_fan(self, entity_id, entity_point, value):
+        # Fan supports on/off plus percentage 0-100.
+        if entity_point == "state":
+            if value == 1:
+                self._call_service("fan", "turn_on", entity_id)
+            elif value == 0:
+                self._call_service("fan", "turn_off", entity_id)
+            else:
+                raise ValueError(f"Fan state must be 0 (off) or 1 (on), got {value}")
+        elif entity_point == "percentage":
+            if 0 <= value <= 100:
+                self._call_service("fan", "set_percentage", entity_id, {"percentage": value})
+            else:
+                raise ValueError(f"Fan percentage must be between 0 and 100, got {value}")
+        else:
+            raise ValueError(f"Unexpected point {entity_point} for fan")
+
+    def _handle_cover(self, entity_id, entity_point, value):
+        # Cover supports open/close/stop (1/0/2).
+        if entity_point == "state":
+            # 0: closed, 1: open, 2: stop (custom mapping)
+            if value == 1:
+                self._call_service("cover", "open_cover", entity_id)
+            elif value == 0:
+                self._call_service("cover", "close_cover", entity_id)
+            elif value == 2:
+                self._call_service("cover", "stop_cover", entity_id)
+            else:
+                raise ValueError(f"Cover state must be 0 (close), 1 (open), or 2 (stop), got {value}")
+        elif entity_point == "position":
+            if 0 <= value <= 100:
+                self._call_service("cover", "set_cover_position", entity_id, {"position": value})
+            else:
+                raise ValueError(f"Cover position must be between 0 and 100, got {value}")
+        else:
+            raise ValueError(f"Unexpected point {entity_point} for cover")
 
     def get_entity_data(self, point_name):
         headers = {
@@ -209,59 +290,47 @@ class Interface(BasicRevert, BaseInterface):
         for register in read_registers + write_registers:
             entity_id = register.entity_id
             entity_point = register.entity_point
+            domain = entity_id.split('.')[0]
+            
             try:
-                entity_data = self.get_entity_data(entity_id)  # Using Entity ID to get data
-                if "climate." in entity_id:  # handling thermostats.
-                    if entity_point == "state":
-                        state = entity_data.get("state", None)
-                        # Giving thermostat states an equivalent number.
-                        if state == "off":
-                            register.value = 0
-                            result[register.point_name] = 0
-                        elif state == "heat":
-                            register.value = 2
-                            result[register.point_name] = 2
-                        elif state == "cool":
-                            register.value = 3
-                            result[register.point_name] = 3
-                        elif state == "auto":
-                            register.value = 4
-                            result[register.point_name] = 4
-                        else:
-                            error_msg = f"State {state} from {entity_id} is not yet supported"
-                            _log.error(error_msg)
-                            ValueError(error_msg)
-                    # Assigning attributes
-                    else:
-                        attribute = entity_data.get("attributes", {}).get(f"{entity_point}", 0)
-                        register.value = attribute
-                        result[register.point_name] = attribute
-                # handling light states
-                elif "light." or "input_boolean." in entity_id: # Checks for lights or input bools since they have the same states.
-                    if entity_point == "state":
-                        state = entity_data.get("state", None)
-                        # Converting light states to numbers.
-                        if state == "on":
-                            register.value = 1
-                            result[register.point_name] = 1
-                        elif state == "off":
-                            register.value = 0
-                            result[register.point_name] = 0
-                    else:
-                        attribute = entity_data.get("attributes", {}).get(f"{entity_point}", 0)
-                        register.value = attribute
-                        result[register.point_name] = attribute
-                else:  # handling all devices that are not thermostats or light states
-                    if entity_point == "state":
+                entity_data = self.get_entity_data(entity_id)
+                state = entity_data.get("state", None)
+                attributes = entity_data.get("attributes", {})
 
-                        state = entity_data.get("state", None)
-                        register.value = state
-                        result[register.point_name] = state
-                    # Assigning attributes
-                    else:
-                        attribute = entity_data.get("attributes", {}).get(f"{entity_point}", 0)
-                        register.value = attribute
-                        result[register.point_name] = attribute
+                if entity_point == "state":
+                    val = None
+                    # Map HA textual states to numeric conventions used by driver.
+                    if domain == "climate":
+                        modes = {"off": 0, "heat": 2, "cool": 3, "auto": 4}
+                        val = modes.get(state)
+                    elif domain in ["light", "input_boolean", "switch", "fan"]:
+                        if state == "on": val = 1
+                        elif state == "off": val = 0
+                    elif domain == "lock":
+                        if state == "locked": val = 1
+                        elif state == "unlocked": val = 0
+                    elif domain == "cover":
+                        if state == "open": val = 1
+                        elif state == "closed": val = 0
+                        # 'opening'/'closing' could be mapped if needed
+                    
+                    # Fallback for other domains or unmapped states
+                    if val is None:
+                        # Try to cast to int/float if possible, otherwise keep as string
+                        try:
+                            val = float(state) if '.' in str(state) else int(state)
+                        except (ValueError, TypeError):
+                            val = state
+                    
+                    register.value = val
+                    result[register.point_name] = val
+                
+                else:
+                    # Handle attributes (brightness, temperature, etc.) by direct lookup.
+                    val = attributes.get(entity_point, 0)
+                    register.value = val
+                    result[register.point_name] = val
+
             except Exception as e:
                 _log.error(f"An unexpected error occurred for entity_id: {entity_id}: {e}")
 
@@ -303,105 +372,3 @@ class Interface(BasicRevert, BaseInterface):
                 self.set_default(self.point_name, register.value)
 
             self.insert_register(register)
-
-    def turn_off_lights(self, entity_id):
-        url = f"http://{self.ip_address}:{self.port}/api/services/light/turn_off"
-        headers = {
-            "Authorization": f"Bearer {self.access_token}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "entity_id": entity_id,
-        }
-        _post_method(url, headers, payload, f"turn off {entity_id}")
-
-    def turn_on_lights(self, entity_id):
-        url = f"http://{self.ip_address}:{self.port}/api/services/light/turn_on"
-        headers = {
-                "Authorization": f"Bearer {self.access_token}",
-                "Content-Type": "application/json",
-        }
-
-        payload = {
-            "entity_id": f"{entity_id}"
-        }
-        _post_method(url, headers, payload, f"turn on {entity_id}")
-
-    def change_thermostat_mode(self, entity_id, mode):
-        # Check if enttiy_id startswith climate.
-        if not entity_id.startswith("climate."):
-            _log.error(f"{entity_id} is not a valid thermostat entity ID.")
-            return
-        # Build header
-        url = f"http://{self.ip_address}:{self.port}/api/services/climate/set_hvac_mode"
-        headers = {
-                "Authorization": f"Bearer {self.access_token}",
-                "content-type": "application/json",
-        }
-        # Build data
-        data = {
-            "entity_id": entity_id,
-            "hvac_mode": mode,
-        }
-        # Post data
-        _post_method(url, headers, data, f"change mode of {entity_id} to {mode}")
-
-    def set_thermostat_temperature(self, entity_id, temperature):
-        # Check if the provided entity_id starts with "climate."
-        if not entity_id.startswith("climate."):
-            _log.error(f"{entity_id} is not a valid thermostat entity ID.")
-            return
-
-        url = f"http://{self.ip_address}:{self.port}/api/services/climate/set_temperature"
-        headers = {
-            "Authorization": f"Bearer {self.access_token}",
-            "content-type": "application/json",
-        }
-
-        if self.units == "C":
-            converted_temp = round((temperature - 32) * 5/9, 1)
-            _log.info(f"Converted temperature {converted_temp}")
-            data = {
-                "entity_id": entity_id,
-                "temperature": converted_temp,
-            }
-        else:
-            data = {
-                "entity_id": entity_id,
-                "temperature": temperature,
-            }
-        _post_method(url, headers, data, f"set temperature of {entity_id} to {temperature}")
-
-    def change_brightness(self, entity_id, value):
-        url = f"http://{self.ip_address}:{self.port}/api/services/light/turn_on"
-        headers = {
-                "Authorization": f"Bearer {self.access_token}",
-                "Content-Type": "application/json",
-        }
-        # ranges from 0 - 255
-        payload = {
-            "entity_id": f"{entity_id}",
-            "brightness": value,
-        }
-
-        _post_method(url, headers, payload, f"set brightness of {entity_id} to {value}")
-
-    def set_input_boolean(self, entity_id, state):
-        service = 'turn_on' if state == 'on' else 'turn_off'
-        url = f"http://{self.ip_address}:{self.port}/api/services/input_boolean/{service}"
-        headers = {
-            "Authorization": f"Bearer {self.access_token}",
-            "Content-Type": "application/json",
-        }
-
-        payload = {
-            "entity_id": entity_id
-        }
-
-        response = requests.post(url, headers=headers, json=payload)
-
-        # Optionally check for a successful response
-        if response.status_code == 200:
-            print(f"Successfully set {entity_id} to {state}")
-        else:
-            print(f"Failed to set {entity_id} to {state}: {response.text}")
