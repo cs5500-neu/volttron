@@ -41,6 +41,14 @@ type_mapping = {"string": str,
                 "float": float,
                 "bool": bool,
                 "boolean": bool}
+# Domains that support simple on/off semantics via turn_on/turn_off services.
+SUPPORTED_ON_OFF_DOMAINS = (
+    "switch",
+    "fan",
+    "humidifier",
+    "siren",
+    "media_player",
+)
 
 
 class HomeAssistantRegister(BaseRegister):
@@ -109,6 +117,9 @@ class Interface(BasicRevert, BaseInterface):
             value = entity_data.get("attributes", {}).get(f"{register.point_name}", 0)
             return value
 
+    # Handles writes to Home Assistant entities.
+    # Based on entity_id and entity_point, this method maps incoming values
+    # to the correct HA service call (lights, switches, fans, thermostats, etc.).
     def _set_point(self, point_name, value):
         register = self.get_register_by_name(point_name)
         if register.read_only:
@@ -116,6 +127,8 @@ class Interface(BasicRevert, BaseInterface):
                 "Trying to write to a point configured read only: " + point_name)
         register.value = register.reg_type(value)  # setting the value
         entity_point = register.entity_point
+        entity_domain = register.entity_id.split(".", 1)[0]
+
         # Changing lights values in home assistant based off of register value.
         if "light." in register.entity_id:
             if entity_point == "state":
@@ -154,6 +167,15 @@ class Interface(BasicRevert, BaseInterface):
                     raise ValueError(error_msg)
             else:
                 _log.info(f"Currently, input_booleans only support state")
+        ### GENERIC ON/OFF DOMAINS (switch, fan, humidifier, siren, media_player)
+        # Covers any entity ID that supports turn_on/turn_off semantics.
+        elif entity_domain in SUPPORTED_ON_OFF_DOMAINS:
+            self._handle_on_off_entity(
+                entity_id=register.entity_id,
+                entity_point=entity_point,
+                value=register.value,
+                entity_kind=entity_domain,
+            )
 
         # Changing thermostat values.
         elif "climate." in register.entity_id:
@@ -179,11 +201,89 @@ class Interface(BasicRevert, BaseInterface):
                 _log.error(error_msg)
                 raise ValueError(error_msg)
         else:
-            error_msg = f"Unsupported entity_id: {register.entity_id}. " \
-                        f"Currently set_point is supported only for thermostats and lights"
+            error_msg = (
+                f"Unsupported entity_id: {register.entity_id}. "
+                "Currently set_point is supported only for lights, input_booleans, "
+                "switches, fans, humidifiers, sirens, media players, and thermostats"
+            )
             _log.error(error_msg)
             raise ValueError(error_msg)
         return register.value
+
+    def _validate_binary_state(self, entity_id, value):
+        """
+        Validate that a value represents a valid binary on/off state.
+    
+        This helper ensures consistent validation across all on/off entities,
+        providing clear error messages when invalid values are provided.
+    
+        Args:
+            entity_id (str): The entity ID being controlled (for error messages)
+            value: The value to validate
+        
+        Raises:
+            ValueError: If value is not an integer 0 or 1
+        
+        Example:
+            >>> self._validate_binary_state('switch.test', 1)  # OK
+            >>> self._validate_binary_state('switch.test', 2)  # Raises ValueError
+        """
+        if not isinstance(value, int) or value not in (0, 1):
+            error_msg = (
+                f"State value for {entity_id} must be an integer 0 (off) or 1 (on), "
+                f"but received: {value} (type: {type(value).__name__})"
+            )
+            _log.error(error_msg)
+            raise ValueError(error_msg)
+
+
+    ### INTERNAL HELPER FOR GENERIC ON/OFF ENTITIES (switch, fan, etc.)
+    def _handle_on_off_entity(self, entity_id, entity_point, value, entity_kind):
+        """
+        Shared helper for entities that support simple on/off state control.
+    
+        This method consolidates validation and routing logic for all binary
+        on/off entities (switches, fans, etc.), ensuring consistent behavior
+        and reducing code duplication.
+    
+        Args:
+            entity_id (str): The Home Assistant entity ID (e.g., 'switch.living_room')
+            entity_point (str): The entity point being controlled (must be 'state' for on/off entities)
+            value (int): The desired state value (0 = off, 1 = on)
+            entity_kind (str): The type of entity being controlled ('switch' or 'fan')
+    
+        Raises:
+            ValueError: If entity_point is not 'state'
+            ValueError: If value is not exactly 0 or 1
+            ValueError: If entity_kind is not supported
+        
+        Example:
+            >>> self._handle_on_off_entity('switch.bedroom', 'state', 1, 'switch')
+            # Turns on switch.bedroom
+        """
+        if entity_point != "state":
+            error_msg = f"Unsupported entity point '{entity_point}' for {entity_kind} {entity_id}"
+            _log.error(error_msg)
+            raise ValueError(error_msg)
+
+        self._validate_binary_state(entity_id, value)
+
+        supported_domains = {
+            "switch": "switch",
+            "fan": "fan",
+            "humidifier": "humidifier",
+            "siren": "siren",
+            "media_player": "media_player",
+        }
+
+        if entity_kind not in supported_domains:
+            error_msg = f"Unsupported entity kind '{entity_kind}' for on/off handler"
+            _log.error(error_msg)
+            raise ValueError(error_msg)
+
+        service = "turn_on" if value == 1 else "turn_off"
+        domain = supported_domains[entity_kind]
+        self._call_ha_service(domain, service, entity_id, f"{service.replace('_', ' ')} {entity_id}")
 
     def get_entity_data(self, point_name):
         headers = {
@@ -236,32 +336,46 @@ class Interface(BasicRevert, BaseInterface):
                         attribute = entity_data.get("attributes", {}).get(f"{entity_point}", 0)
                         register.value = attribute
                         result[register.point_name] = attribute
-                # handling light states
-                elif "light." or "input_boolean." in entity_id: # Checks for lights or input bools since they have the same states.
+                ### GENERIC ON/OFF ENTITIES (light.*, input_boolean.*, switch.*, fan.*)
+                # Handles reading state for all entities that use simple binary on/off states.
+                # This unified approach ensures consistent state representation across different
+                # Home Assistant entity types.
+                #
+                # State mapping:
+                # - "on"  → 1 (VOLTTRON representation of ON state)
+                # - "off" → 0 (VOLTTRON representation of OFF state)
+                # - Other values (e.g., "unavailable") → returned as-is for error handling
+                #
+                # Attributes:
+                # - Non-state points (brightness, temperature, etc.) are read from the
+                #   entity's attributes dictionary
+                #
+                # Newly added support for:
+                # - switch.* entities (binary switches)
+                # - fan.* entities (basic on/off fans)
+                # - humidifier.*, siren.*, and media_player.* (turn_on/turn_off only)
+                elif (
+                    entity_id.startswith("light.")
+                    or entity_id.startswith("input_boolean.")
+                    or any(entity_id.startswith(f"{domain}.") for domain in SUPPORTED_ON_OFF_DOMAINS)
+                ):
                     if entity_point == "state":
                         state = entity_data.get("state", None)
-                        # Converting light states to numbers.
+                        
                         if state == "on":
                             register.value = 1
                             result[register.point_name] = 1
                         elif state == "off":
                             register.value = 0
                             result[register.point_name] = 0
+                        else: 
+                            register.value = state
+                            result[register.point_name] = state
                     else:
                         attribute = entity_data.get("attributes", {}).get(f"{entity_point}", 0)
                         register.value = attribute
                         result[register.point_name] = attribute
-                else:  # handling all devices that are not thermostats or light states
-                    if entity_point == "state":
-
-                        state = entity_data.get("state", None)
-                        register.value = state
-                        result[register.point_name] = state
-                    # Assigning attributes
-                    else:
-                        attribute = entity_data.get("attributes", {}).get(f"{entity_point}", 0)
-                        register.value = attribute
-                        result[register.point_name] = attribute
+                            
             except Exception as e:
                 _log.error(f"An unexpected error occurred for entity_id: {entity_id}: {e}")
 
@@ -321,7 +435,6 @@ class Interface(BasicRevert, BaseInterface):
                 "Authorization": f"Bearer {self.access_token}",
                 "Content-Type": "application/json",
         }
-
         payload = {
             "entity_id": f"{entity_id}"
         }
@@ -405,3 +518,114 @@ class Interface(BasicRevert, BaseInterface):
             print(f"Successfully set {entity_id} to {state}")
         else:
             print(f"Failed to set {entity_id} to {state}: {response.text}")
+
+    def _call_ha_service(self, domain, service, entity_id, operation_description):
+        """
+        Internal helper to call any Home Assistant service via REST API.
+    
+        This method abstracts the common pattern of calling Home Assistant services,
+        eliminating duplicate code across multiple turn_on/turn_off methods. It handles
+        URL construction, authentication headers, and payload formatting.
+    
+        Args:
+            domain (str): The Home Assistant domain (e.g., 'switch', 'fan', 'light')
+            service (str): The service to call (e.g., 'turn_on', 'turn_off')
+            entity_id (str): The entity to control (e.g., 'switch.living_room')
+            operation_description (str): Human-readable description for logging
+        
+        Raises:
+            Exception: If the API call fails or returns a non-200 status code
+        
+        Example:
+            >>> self._call_ha_service('switch', 'turn_on', 'switch.bedroom', 'turn on switch.bedroom')
+            # Calls: http://IP:PORT/api/services/switch/turn_on
+        """
+        url = f"http://{self.ip_address}:{self.port}/api/services/{domain}/{service}"
+        headers = {
+            "Authorization": f"Bearer {self.access_token}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "entity_id": entity_id
+        }
+
+        _post_method(url, headers, payload, operation_description)
+
+    def turn_off_switch(self, entity_id):
+        """
+        Turn off a Home Assistant switch entity.
+    
+        Uses the Home Assistant REST API to send a turn_off command to a switch entity.
+        This is a convenience wrapper around _call_ha_service for switch.turn_off.
+    
+        Args:
+            entity_id (str): The switch entity ID (e.g., 'switch.living_room')
+        
+        Raises:
+            Exception: If the API call fails
+        
+        Example:
+            >>> self.turn_off_switch('switch.bedroom_lamp')
+        """
+        operation_description = f"turn off {entity_id}"
+        self._call_ha_service("switch", "turn_off", entity_id, operation_description)
+
+    def turn_on_switch(self, entity_id):
+        """
+        Turn on a Home Assistant switch entity.
+    
+        Uses the Home Assistant REST API to send a turn_on command to a switch entity.
+        This is a convenience wrapper around _call_ha_service for switch.turn_on.
+    
+        Args:
+            entity_id (str): The switch entity ID (e.g., 'switch.living_room')
+        
+        Raises:
+            Exception: If the API call fails
+        
+        Example:
+            >>> self.turn_on_switch('switch.bedroom_lamp')
+        """
+        operation_description = f"turn on {entity_id}"
+        print(f"{entity_id} has been turned ON")
+        self._call_ha_service("switch", "turn_on", entity_id, operation_description)
+
+    def turn_off_fan(self, entity_id):
+        """
+        Turn off a Home Assistant fan entity.
+    
+        Uses the Home Assistant REST API to send a turn_off command to a fan entity.
+        This is a convenience wrapper around _call_ha_service for fan.turn_off.
+    
+        Args:
+            entity_id (str): The fan entity ID (e.g., 'fan.ceiling_fan')
+        
+        Raises:
+            Exception: If the API call fails
+        
+        Example:
+            >>> self.turn_off_fan('fan.bedroom')
+        """
+        operation_description = f"turn off {entity_id}"
+        print(f"{entity_id} fan has been turned ON")
+        self._call_ha_service("fan", "turn_off", entity_id, operation_description)
+
+    def turn_on_fan(self, entity_id):
+        """
+        Turn on a Home Assistant fan entity.
+    
+        Uses the Home Assistant REST API to send a turn_on command to a fan entity.
+        This is a convenience wrapper around _call_ha_service for fan.turn_on.
+    
+        Args:
+            entity_id (str): The fan entity ID (e.g., 'fan.ceiling_fan')
+        
+        Raises:
+            Exception: If the API call fails
+        
+        Example:
+            >>> self.turn_on_fan('fan.bedroom')
+        """
+        operation_description = f"turn on {entity_id}"
+        print(f"{entity_id} fan has been turned OFF")
+        self._call_ha_service("fan", "turn_on", entity_id, operation_description)
